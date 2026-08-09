@@ -1,0 +1,96 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────
+# AtmoTwin — Digital Twin of an IoT Sensor Network
+# Services: influxdb | grafana | api | simulator
+# Start everything: docker compose up --build
+# ─────────────────────────────────────────────
+
+services:
+
+  # ── Time-series database ──────────────────
+  influxdb:
+    image: influxdb:2.7
+    container_name: atmotwin_influxdb
+    ports:
+      - "8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE:        setup
+      DOCKER_INFLUXDB_INIT_USERNAME:    ${INFLUX_USER}
+      DOCKER_INFLUXDB_INIT_PASSWORD:    ${INFLUX_PASSWORD}
+      DOCKER_INFLUXDB_INIT_ORG:         ${INFLUX_ORG}
+      DOCKER_INFLUXDB_INIT_BUCKET:      ${INFLUX_BUCKET}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN}
+      DOCKER_INFLUXDB_INIT_RETENTION:   30d
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+      - influxdb_config:/etc/influxdb2
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Dashboard ─────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: atmotwin_grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER:     ${GRAFANA_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_INSTALL_PLUGINS:         ""
+      # Pass InfluxDB creds to Grafana provisioning templates
+      INFLUX_URL:                 http://influxdb:8086
+      INFLUX_TOKEN:               ${INFLUX_TOKEN}
+      INFLUX_ORG:                 ${INFLUX_ORG}
+      INFLUX_BUCKET:              ${INFLUX_BUCKET}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── FastAPI backend ───────────────────────
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: atmotwin_api
+    ports:
+      - "8000:8000"
+    environment:
+      INFLUX_URL:    http://influxdb:8086
+      INFLUX_TOKEN:  ${INFLUX_TOKEN}
+      INFLUX_ORG:    ${INFLUX_ORG}
+      INFLUX_BUCKET: ${INFLUX_BUCKET}
+    volumes:
+      - ./api:/app
+      - ./twin:/app/twin
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── Sensor simulator ──────────────────────
+  simulator:
+    build:
+      context: ./simulator
+      dockerfile: Dockerfile
+    container_name: atmotwin_simulator
+    environment:
+      API_URL:         http://api:8000
+      EMIT_INTERVAL_S: ${EMIT_INTERVAL_S:-5}
+      SENSOR_COUNT:    ${SENSOR_COUNT:-4}
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  influxdb_data:
+  influxdb_config:
+  grafana_data:
